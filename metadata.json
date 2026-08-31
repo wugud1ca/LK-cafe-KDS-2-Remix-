@@ -1,0 +1,10 @@
+{
+  "name": "ЛK кафе и KDS 2 Remix ",
+  "description": "PWA-система управления заказами, кухонным экраном KDS, техкартами, складом и агентским финансовым учетом для точек питания",
+  "requestFramePermissions": [
+    "notifications"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
