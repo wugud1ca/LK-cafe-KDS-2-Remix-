@@ -19,8 +19,45 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   TrendingDown,
-  Inbox
+  Inbox,
+  FileText,
+  CheckCheck,
+  Printer,
+  ClipboardList,
+  RotateCcw,
+  Sparkles,
+  ChevronDown,
+  ChevronUp,
+  SlidersHorizontal,
+  Eye,
+  Tag,
+  Calendar,
+  Building2,
+  UserCheck,
+  Check,
+  ArrowRight,
+  Filter,
+  LayoutGrid,
+  List
 } from 'lucide-react';
+
+interface DraftDocItem {
+  dishId: string;
+  quantity: number;
+  costPrice: number;
+  expiryHours: number;
+  comment: string;
+}
+
+interface DraftDocument {
+  type: 'acceptance' | 'writeoff' | 'reconciliation';
+  docNumber: string;
+  supplier: string;
+  responsiblePerson: string;
+  generalComment: string;
+  defaultExpiryHours: number;
+  items: DraftDocItem[];
+}
 
 export const MenuWarehouseModule: React.FC = () => {
   const {
@@ -41,13 +78,35 @@ export const MenuWarehouseModule: React.FC = () => {
     quickAcceptance,
     quickWriteoff,
     quickAdjustStock,
-    setExactStock
+    setExactStock,
+    reconcileShiftStock
   } = useCafe();
 
   const [activeTab, setActiveTab] = useState<'menu' | 'warehouse' | 'batch_stock' | 'movements'>('menu');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedStationFilter, setSelectedStationFilter] = useState<string>('all');
   const [movementSubTab, setMovementSubTab] = useState<'all' | 'ready' | 'raw'>('all');
+
+  // Ready Goods Showcase Search & Filter State
+  const [readySearchQuery, setReadySearchQuery] = useState('');
+  const [readyCategoryFilter, setReadyCategoryFilter] = useState('all');
+  const [readyAccountingFilter, setReadyAccountingFilter] = useState<'all' | 'batch_ready' | 'unit_based'>('all');
+  const [readyStockFilter, setReadyStockFilter] = useState<'all' | 'low' | 'in_stock' | 'zero'>('all');
+  const [readyViewMode, setReadyViewMode] = useState<'responsive' | 'cards' | 'table'>('responsive');
+
+  // Draft Batch Document State (Комплексный документ приёмки / списания)
+  const [draftDoc, setDraftDoc] = useState<DraftDocument>({
+    type: 'acceptance',
+    docNumber: `ПР-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-01`,
+    supplier: 'Кондитерский цех «Сладкий Час»',
+    responsiblePerson: 'Смена кухни / Бариста',
+    generalComment: 'Утренняя партия готовой продукции на витрину',
+    defaultExpiryHours: 24,
+    items: []
+  });
+  const [docToastMessage, setDocToastMessage] = useState<string | null>(null);
+  const [isDocSectionExpanded, setIsDocSectionExpanded] = useState<boolean>(true);
+  const [isPrintDocModalOpen, setIsPrintDocModalOpen] = useState<boolean>(false);
 
   // Acceptance Modal State
   const [isAcceptanceModalOpen, setIsAcceptanceModalOpen] = useState(false);
@@ -340,7 +399,172 @@ export const MenuWarehouseModule: React.FC = () => {
     setIsWriteoffModalOpen(false);
   };
 
-  // Filtered dishes
+  // ----------------------------------------------------
+  // DRAFT BATCH DOCUMENT (Общий документ приёмки / списания)
+  // ----------------------------------------------------
+  const showDocToast = (msg: string) => {
+    setDocToastMessage(msg);
+    setTimeout(() => {
+      setDocToastMessage(prev => prev === msg ? null : prev);
+    }, 3200);
+  };
+
+  const addItemToDraftDoc = (dishId: string, deltaQty: number = 1) => {
+    const targetDish = dishes.find(d => d.id === dishId);
+    if (!targetDish) return;
+
+    setDraftDoc(prev => {
+      const existingIdx = prev.items.findIndex(i => i.dishId === dishId);
+      let nextItems: DraftDocItem[];
+      if (existingIdx >= 0) {
+        nextItems = prev.items.map((it, idx) =>
+          idx === existingIdx
+            ? { ...it, quantity: Math.max(1, it.quantity + deltaQty) }
+            : it
+        );
+      } else {
+        const defaultCost = targetDish.costPrice || Math.round(targetDish.price * 0.4) || 100;
+        const defaultExp = targetDish.shelfLifeHours || targetDish.techCard?.shelfLifeHours || prev.defaultExpiryHours || 24;
+        let defaultComment = '';
+        if (prev.type === 'acceptance') {
+          defaultComment = `Свежая партия «${targetDish.name}»`;
+        } else if (prev.type === 'writeoff') {
+          defaultComment = 'Списание с витрины (брак/порча)';
+        } else {
+          defaultComment = 'Сверка фактического остатка';
+        }
+        nextItems = [
+          ...prev.items,
+          {
+            dishId,
+            quantity: Math.max(1, deltaQty),
+            costPrice: defaultCost,
+            expiryHours: defaultExp,
+            comment: defaultComment
+          }
+        ];
+      }
+      return { ...prev, items: nextItems };
+    });
+
+    showDocToast(`«${targetDish.name}» добавлен в документ (${draftDoc.type === 'acceptance' ? 'приёмка' : draftDoc.type === 'writeoff' ? 'списание' : 'сверка'})`);
+  };
+
+  const removeItemFromDraftDoc = (dishId: string) => {
+    setDraftDoc(prev => ({
+      ...prev,
+      items: prev.items.filter(i => i.dishId !== dishId)
+    }));
+  };
+
+  const updateDraftDocItem = (dishId: string, fields: Partial<DraftDocItem>) => {
+    setDraftDoc(prev => ({
+      ...prev,
+      items: prev.items.map(i => i.dishId === dishId ? { ...i, ...fields } : i)
+    }));
+  };
+
+  const clearDraftDoc = () => {
+    setDraftDoc(prev => ({ ...prev, items: [] }));
+    showDocToast('Черновик документа очищен');
+  };
+
+  const quickFillCategoryIntoDoc = (catName: string) => {
+    const catDishes = dishes.filter(d =>
+      (d.accountingMode === 'batch_ready' || d.accountingMode === 'unit_based') &&
+      (catName === 'all' || d.category === catName)
+    );
+    if (catDishes.length === 0) {
+      showDocToast('В этой категории нет готовой продукции');
+      return;
+    }
+    catDishes.forEach(d => addItemToDraftDoc(d.id, 5));
+    showDocToast(`Добавлено ${catDishes.length} позиций по 5 шт в документ`);
+  };
+
+  const submitDraftDoc = () => {
+    if (draftDoc.items.length === 0) {
+      showDocToast('Документ пуст! Добавьте позиции из таблицы или поиска');
+      return;
+    }
+
+    if (draftDoc.type === 'acceptance') {
+      const acceptanceItems = draftDoc.items.map(it => {
+        const targetDish = dishes.find(d => d.id === it.dishId);
+        
+        // Auto convert to batch_ready if needed
+        if (targetDish && targetDish.accountingMode !== 'batch_ready' && targetDish.accountingMode !== 'unit_based') {
+          updateDish(targetDish.id, {
+            accountingMode: 'batch_ready',
+            costPrice: it.costPrice,
+            minStock: targetDish.minStock || 3,
+            safetyStock: targetDish.safetyStock || 1
+          });
+        }
+
+        const expiresAtIso = it.expiryHours > 0
+          ? new Date(Date.now() + it.expiryHours * 3600 * 1000).toISOString()
+          : undefined;
+
+        return {
+          itemId: it.dishId,
+          quantity: it.quantity,
+          expiresAt: expiresAtIso,
+          supplierCostPerUnit: it.costPrice,
+          comment: `Накладная ${draftDoc.docNumber} [${draftDoc.supplier}]: ${it.comment || draftDoc.generalComment || 'Приемка партии'}`
+        };
+      });
+
+      quickAcceptance({
+        pointId: selectedPointId,
+        items: acceptanceItems,
+        performedBy: draftDoc.responsiblePerson || 'Управляющий'
+      });
+
+      const totalItemsCount = draftDoc.items.reduce((s, i) => s + i.quantity, 0);
+      const totalSum = draftDoc.items.reduce((s, i) => s + (i.quantity * i.costPrice), 0);
+
+      showDocToast(`✓ Документ приёмки ${draftDoc.docNumber} успешно проведён! Оприходовано ${totalItemsCount} шт на сумму ${totalSum.toLocaleString('ru-RU')} ₽`);
+    } else if (draftDoc.type === 'writeoff') {
+      draftDoc.items.forEach(it => {
+        const targetDish = dishes.find(d => d.id === it.dishId);
+        quickWriteoff({
+          pointId: selectedPointId,
+          itemId: it.dishId,
+          quantity: it.quantity,
+          type: 'spoilage',
+          reason: `Акт списания ${draftDoc.docNumber}: ${it.comment || draftDoc.generalComment || 'Списание с витрины'}`,
+          performedBy: draftDoc.responsiblePerson || 'Управляющий'
+        });
+      });
+
+      showDocToast(`✓ Акт списания ${draftDoc.docNumber} проведён для ${draftDoc.items.length} позиций`);
+    } else if (draftDoc.type === 'reconciliation') {
+      const actualStocksMap: Record<string, number> = {};
+      draftDoc.items.forEach(it => {
+        actualStocksMap[it.dishId] = it.quantity;
+      });
+
+      reconcileShiftStock({
+        pointId: selectedPointId,
+        actualStocks: actualStocksMap,
+        notes: `Сверка по ведомости ${draftDoc.docNumber}: ${draftDoc.generalComment}`,
+        performedBy: draftDoc.responsiblePerson || 'Управляющий'
+      });
+
+      showDocToast(`✓ Сверка остатков по ведомости ${draftDoc.docNumber} проведена`);
+    }
+
+    // Reset doc items and increment doc number
+    const nextNum = Math.floor(Math.random() * 90 + 10);
+    setDraftDoc(prev => ({
+      ...prev,
+      docNumber: `${prev.type === 'acceptance' ? 'ПР' : prev.type === 'writeoff' ? 'СП' : 'СВ'}-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${nextNum}`,
+      items: []
+    }));
+  };
+
+  // Filtered dishes for Menu tab
   const filteredDishes = dishes.filter(d => {
     if (selectedStationFilter !== 'all' && d.stationId !== selectedStationFilter) return false;
     if (searchQuery.trim()) {
@@ -689,35 +913,115 @@ export const MenuWarehouseModule: React.FC = () => {
         const activeBatchesCount = itemBatches.filter(b => b.quantityLeft > 0).length;
         const expiringCount = itemBatches.filter(b => b.status === 'expiring_soon' && b.quantityLeft > 0).length;
 
+        // Categories from ready dishes
+        const availableCategories = ['all', ...Array.from(new Set(readyDishes.map(d => d.category)))];
+
+        // Filtered dishes for showcase
+        const filteredReadyDishes = readyDishes.filter(dish => {
+          // Category filter
+          if (readyCategoryFilter !== 'all' && dish.category !== readyCategoryFilter) return false;
+          // Accounting mode filter
+          if (readyAccountingFilter !== 'all' && dish.accountingMode !== readyAccountingFilter) return false;
+          
+          // Stock filter
+          const avail = getDishAvailability(dish, selectedPointId);
+          if (readyStockFilter === 'low' && avail.availableStock > (dish.safetyStock || 1)) return false;
+          if (readyStockFilter === 'in_stock' && avail.availableStock <= 0) return false;
+          if (readyStockFilter === 'zero' && avail.availableStock > 0) return false;
+
+          // Search query
+          if (readySearchQuery.trim()) {
+            const q = readySearchQuery.toLowerCase();
+            const matchesName = dish.name.toLowerCase().includes(q);
+            const matchesCat = dish.category.toLowerCase().includes(q);
+            const matchesDesc = (dish.description || '').toLowerCase().includes(q);
+            const matchesComp = (dish.compositionText || '').toLowerCase().includes(q);
+            const matchesSku = (dish.sku || dish.id).toLowerCase().includes(q);
+            return matchesName || matchesCat || matchesDesc || matchesComp || matchesSku;
+          }
+          return true;
+        });
+
+        const draftItemsCount = draftDoc.items.reduce((s, i) => s + i.quantity, 0);
+        const draftTotalCost = draftDoc.items.reduce((s, i) => s + (i.quantity * i.costPrice), 0);
+
         return (
           <div className="space-y-6">
             
-            {/* Action Header & KPIs */}
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            {/* Non-disruptive Toast Notification */}
+            {docToastMessage && (
+              <div className="p-3.5 bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 rounded-2xl font-bold text-xs shadow-lg shadow-amber-500/20 flex items-center justify-between gap-3 animate-in fade-in slide-in-from-top-2">
+                <div className="flex items-center gap-2.5">
+                  <Sparkles className="w-4 h-4 shrink-0 text-slate-950" />
+                  <span>{docToastMessage}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <a
+                    href="#batch-draft-document"
+                    className="px-2.5 py-1 rounded-lg bg-slate-950 text-amber-400 text-[11px] font-black hover:bg-slate-900 transition"
+                  >
+                    К документу ↓
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setDocToastMessage(null)}
+                    className="p-1 hover:bg-black/10 rounded-lg text-slate-950"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Action Header & Primary Controls */}
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm">
               <div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">Готовая продукция и витрина (FIFO)</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Учет готовых блюд, напитков и десертов. Автоматическое списание при оформлении клиентами онлайн-заказов.
+                <div className="flex items-center gap-2">
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white">Готовая продукция & FIFO-витрина</h3>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                    Упрощенный склад
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Оперативный учет остатков для кофеен и стритфуда без сложных техкарт сырья. Формирование общих накладных приёмки и актов списания.
                 </p>
               </div>
 
-              <div className="flex items-center gap-2 w-full sm:w-auto">
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                <a
+                  href="#batch-draft-document"
+                  className={`flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-black transition shadow-sm active:scale-95 ${
+                    draftDoc.items.length > 0
+                      ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-amber-500/20 ring-2 ring-amber-400/40'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <FileText className="w-4 h-4" />
+                  <span>
+                    {draftDoc.items.length > 0
+                      ? `Накладная (${draftDoc.items.length} поз. • ${draftItemsCount} шт)`
+                      : 'Оформить накладную ↓'}
+                  </span>
+                </a>
+
                 <button
                   type="button"
                   onClick={() => openAcceptanceModal()}
-                  className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-slate-950 font-black text-xs transition shadow-md shadow-amber-600/30 active:scale-95"
+                  className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs transition active:scale-95"
+                  title="Быстрая единичная приёмка"
                 >
-                  <Plus className="w-4 h-4" />
-                  <span>+ Приемка партии</span>
+                  <Plus className="w-3.5 h-3.5 text-amber-500" />
+                  <span>+ Экспресс-приёмка</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => openWriteoffModal()}
-                  className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs transition active:scale-95"
+                  className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-red-500/20 text-slate-800 dark:text-slate-200 hover:text-red-600 dark:hover:text-red-400 font-bold text-xs transition active:scale-95"
+                  title="Быстрое единичное списание"
                 >
-                  <TrendingDown className="w-4 h-4 text-red-500" />
-                  <span>Списание (брак/порча)</span>
+                  <TrendingDown className="w-3.5 h-3.5 text-red-500" />
+                  <span>Списание</span>
                 </button>
               </div>
             </div>
@@ -725,209 +1029,1070 @@ export const MenuWarehouseModule: React.FC = () => {
             {/* Summary KPIs */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
               <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-                <div className="text-slate-500 text-xs font-bold">Готовые SKU</div>
+                <div className="text-slate-500 text-xs font-bold flex items-center justify-between">
+                  <span>Готовые SKU</span>
+                  <Package className="w-3.5 h-3.5 text-slate-400" />
+                </div>
                 <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-1">
                   {readyDishes.length}
                 </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">В каталоге витрины</div>
               </div>
 
               <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-                <div className="text-slate-500 text-xs font-bold">Активные партии (FIFO)</div>
+                <div className="text-slate-500 text-xs font-bold flex items-center justify-between">
+                  <span>Партии в наличии (FIFO)</span>
+                  <Layers className="w-3.5 h-3.5 text-amber-500" />
+                </div>
                 <div className="text-xl sm:text-2xl font-black text-amber-500 mt-1">
                   {activeBatchesCount}
                 </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">С контролем срока годности</div>
               </div>
 
               <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-                <div className="text-slate-500 text-xs font-bold">Истекают скоро</div>
+                <div className="text-slate-500 text-xs font-bold flex items-center justify-between">
+                  <span>Истекают скоро</span>
+                  <Clock className="w-3.5 h-3.5 text-red-500" />
+                </div>
                 <div className="text-xl sm:text-2xl font-black text-red-500 mt-1">
                   {expiringCount}
                 </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">Менее 24 часов до конца</div>
               </div>
 
               <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-                <div className="text-slate-500 text-xs font-bold">Единый склад точек</div>
+                <div className="text-slate-500 text-xs font-bold flex items-center justify-between">
+                  <span>Черновик накладной</span>
+                  <ClipboardList className="w-3.5 h-3.5 text-emerald-500" />
+                </div>
                 <div className="text-xl sm:text-2xl font-black text-emerald-500 mt-1">
-                  Синхронизирован
+                  {draftDoc.items.length > 0 ? `${draftItemsCount} шт` : '0 шт'}
+                </div>
+                <div className="text-[11px] text-slate-400 mt-0.5">
+                  {draftDoc.items.length > 0 ? `${draftTotalCost.toLocaleString('ru-RU')} ₽` : 'Черновик пуст'}
                 </div>
               </div>
             </div>
 
-            {/* Ready Goods Table */}
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 shadow-sm space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-base font-bold text-slate-900 dark:text-white">Остатки готовой продукции на витрине и в зале</h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Доступность для онлайн QR-заказа рассчитывается по формуле: Доступно = Физический остаток − Резерв в оформленных заказах − Неснижаемый буфер.
-                  </p>
+            {/* Nomenclature Search & Filters Toolbar */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-4 sm:p-5 shadow-sm space-y-3">
+              <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+                
+                {/* Search Bar */}
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={readySearchQuery}
+                    onChange={e => setReadySearchQuery(e.target.value)}
+                    placeholder="Поиск по номенклатуре (название, категория, состав, артикул SKU)..."
+                    className="w-full pl-10 pr-9 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                  />
+                  {readySearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setReadySearchQuery('')}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
-                {readyDishes.length > 0 && (
-                  <span className="text-xs text-slate-400 font-medium">Всего позиций: <b className="text-slate-700 dark:text-slate-200">{readyDishes.length}</b></span>
-                )}
+
+                {/* Filters & View Switcher */}
+                <div className="flex flex-wrap items-center gap-2">
+                  
+                  {/* Stock Status Selector */}
+                  <select
+                    value={readyStockFilter}
+                    onChange={e => setReadyStockFilter(e.target.value as any)}
+                    className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs text-slate-700 dark:text-slate-300 font-medium focus:outline-none"
+                  >
+                    <option value="all">Все остатки</option>
+                    <option value="low">⚠️ Мало (≤ буфера)</option>
+                    <option value="in_stock">✓ В наличии (&gt;0)</option>
+                    <option value="zero">✕ Нет в наличии (0)</option>
+                  </select>
+
+                  {/* Accounting Mode Selector */}
+                  <select
+                    value={readyAccountingFilter}
+                    onChange={e => setReadyAccountingFilter(e.target.value as any)}
+                    className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs text-slate-700 dark:text-slate-300 font-medium focus:outline-none"
+                  >
+                    <option value="all">Все режимы учета</option>
+                    <option value="batch_ready">Только FIFO партии</option>
+                    <option value="unit_based">Только штучный учет</option>
+                  </select>
+
+                  {/* View Mode Toggle (Responsive / Cards / Table) */}
+                  <div className="flex items-center bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setReadyViewMode('responsive')}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-bold transition ${
+                        readyViewMode === 'responsive'
+                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                          : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                      }`}
+                      title="Адаптивно: карточки на планшете/телефоне, таблица на ПК"
+                    >
+                      Авто
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReadyViewMode('cards')}
+                      className={`p-1.5 rounded-lg transition ${
+                        readyViewMode === 'cards'
+                          ? 'bg-white dark:bg-slate-800 text-amber-600 dark:text-amber-400 shadow-sm'
+                          : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                      }`}
+                      title="Режим карточек"
+                    >
+                      <LayoutGrid className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReadyViewMode('table')}
+                      className={`p-1.5 rounded-lg transition ${
+                        readyViewMode === 'table'
+                          ? 'bg-white dark:bg-slate-800 text-amber-600 dark:text-amber-400 shadow-sm'
+                          : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                      }`}
+                      title="Режим таблицы"
+                    >
+                      <List className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                </div>
               </div>
 
-              {readyDishes.length === 0 ? (
-                <div className="text-center py-12 px-4 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700">
-                  <Package className="w-12 h-12 mx-auto text-amber-500/80 mb-3" />
-                  <p className="text-sm font-bold text-slate-800 dark:text-slate-200">Список готовой продукции пуст</p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto mt-1 mb-4">
-                    Оприходуйте партию готовой продукции (напитки, десерты, готовые ланчи) для учета сроков годности и FIFO списания.
-                  </p>
+              {/* Category Pills */}
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 pt-0.5 scrollbar-none text-xs">
+                {availableCategories.map(cat => {
+                  const count = cat === 'all'
+                    ? readyDishes.length
+                    : readyDishes.filter(d => d.category === cat).length;
+
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setReadyCategoryFilter(cat)}
+                      className={`px-3 py-1.5 rounded-xl font-bold transition whitespace-nowrap text-xs flex items-center gap-1.5 shrink-0 ${
+                        readyCategoryFilter === cat
+                          ? 'bg-amber-600 text-white shadow-sm'
+                          : 'bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      <span>{cat === 'all' ? 'Все категории' : cat}</span>
+                      <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                        readyCategoryFilter === cat ? 'bg-amber-800 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}>
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Live Filter Counter & Quick Add Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/60 text-xs text-slate-500 dark:text-slate-400">
+                <div>
+                  Отображается: <b className="text-slate-800 dark:text-slate-200">{filteredReadyDishes.length}</b> из {readyDishes.length} позиций номенклатуры
+                  {readySearchQuery && <span className="ml-1 text-amber-600 dark:text-amber-400">по запросу «{readySearchQuery}»</span>}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-slate-400 hidden sm:inline">Быстрое добавление в документ:</span>
                   <button
                     type="button"
-                    onClick={() => openAcceptanceModal()}
-                    className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs shadow-md shadow-amber-500/20 transition active:scale-95"
+                    onClick={() => quickFillCategoryIntoDoc(readyCategoryFilter === 'all' ? 'Десерты' : readyCategoryFilter)}
+                    className="text-[11px] font-bold text-amber-600 dark:text-amber-400 hover:underline flex items-center gap-1"
                   >
-                    + Оприходовать первую партию
+                    <Plus className="w-3 h-3" />
+                    <span>Добавить все из текущей категории (+5 шт)</span>
                   </button>
                 </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                        <th className="py-3 px-3">Товар / Блюдо</th>
-                        <th className="py-3 px-3">Режим учета</th>
-                        <th className="py-3 px-3">Физический остаток</th>
-                        <th className="py-3 px-3">Резерв онлайн</th>
-                        <th className="py-3 px-3">Неснижаемый буфер</th>
-                        <th className="py-3 px-3">Доступно онлайн</th>
-                        <th className="py-3 px-3">Активные партии FIFO</th>
-                        <th className="py-3 px-3 text-right">Действия</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
-                      {readyDishes.map(dish => {
-                        const avail = getDishAvailability(dish, selectedPointId);
-                        const batches = itemBatches.filter(b => b.itemId === dish.id && b.quantityLeft > 0);
-                        const reservedQty = itemStocks[dish.id]?.reservedStock || 0;
+              </div>
+            </div>
 
-                        return (
-                          <tr key={dish.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30 transition">
-                            <td className="py-3 px-3 font-bold text-slate-900 dark:text-slate-100">
-                              <div className="flex items-center gap-2.5">
-                                {dish.image && (
-                                  <img
-                                    src={dish.image}
-                                    alt={dish.name}
-                                    className="w-8 h-8 rounded-lg object-cover border border-slate-200 dark:border-slate-700"
-                                    referrerPolicy="no-referrer"
-                                  />
-                                )}
-                                <div>
-                                  <div className="flex items-center gap-1.5">
-                                    <span>{dish.name}</span>
-                                    {dish.isExcise && (
-                                      <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-purple-500/20 text-purple-600 dark:text-purple-300 border border-purple-500/30">
-                                        Маркировка / Акциз
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="text-[10px] text-slate-400 font-normal truncate max-w-[200px]">
-                                    {dish.compositionText || dish.description || `${dish.category} • SKU: ${dish.sku || dish.id}`}
-                                  </div>
-                                </div>
+            {/* Ready Goods Showcase List / Grid / Table */}
+            <div className="space-y-4">
+              {filteredReadyDishes.length === 0 ? (
+                <div className="text-center py-12 px-4 bg-white dark:bg-slate-900 rounded-3xl border border-dashed border-slate-300 dark:border-slate-800 space-y-3">
+                  <Package className="w-12 h-12 mx-auto text-amber-500/80 mb-2" />
+                  <p className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                    {readySearchQuery ? `По запросу «${readySearchQuery}» ничего не найдено` : 'Список готовой продукции пуст'}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                    {readySearchQuery
+                      ? 'Попробуйте изменить поисковый запрос или сбросить фильтры категорий'
+                      : 'Добавьте блюда в меню с режимом «Готовая продукция (FIFO)» или «Штучный учет».'}
+                  </p>
+                  {readySearchQuery ? (
+                    <button
+                      type="button"
+                      onClick={() => { setReadySearchQuery(''); setReadyCategoryFilter('all'); setReadyStockFilter('all'); }}
+                      className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-bold text-xs hover:bg-slate-200 transition"
+                    >
+                      Сбросить поиск и фильтры
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => openAcceptanceModal()}
+                      className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs shadow-md shadow-amber-500/20 transition active:scale-95"
+                    >
+                      + Оприходовать первую партию
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <>
+                  {/* MOBILE & TABLET ERGONOMIC CARDS (Visible on < lg screens, or when viewMode === 'cards') */}
+                  <div className={`grid grid-cols-1 md:grid-cols-2 gap-3.5 ${readyViewMode === 'table' ? 'hidden' : readyViewMode === 'cards' ? 'grid' : 'grid lg:hidden'}`}>
+                    {filteredReadyDishes.map(dish => {
+                      const avail = getDishAvailability(dish, selectedPointId);
+                      const batches = itemBatches.filter(b => b.itemId === dish.id && b.quantityLeft > 0);
+                      const reservedQty = itemStocks[dish.id]?.reservedStock || 0;
+                      const inDraftItem = draftDoc.items.find(i => i.dishId === dish.id);
+
+                      return (
+                        <div
+                          key={dish.id}
+                          className={`bg-white dark:bg-slate-900 border rounded-2xl p-4 shadow-sm transition flex flex-col justify-between gap-3 ${
+                            inDraftItem
+                              ? 'border-amber-500/60 bg-amber-500/[0.02] ring-1 ring-amber-500/30'
+                              : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                          }`}
+                        >
+                          {/* Card Header */}
+                          <div className="flex items-start gap-3">
+                            {dish.image ? (
+                              <img
+                                src={dish.image}
+                                alt={dish.name}
+                                className="w-14 h-14 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                                referrerPolicy="no-referrer"
+                              />
+                            ) : (
+                              <div className="w-14 h-14 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center shrink-0">
+                                <Package className="w-6 h-6 text-amber-500" />
                               </div>
-                            </td>
-                            <td className="py-3 px-3">
-                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                                {dish.accountingMode === 'batch_ready' ? 'FIFO Партии' : 'Штучный'}
-                              </span>
-                            </td>
-                            <td className="py-3 px-3">
+                            )}
+
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center justify-between gap-1.5">
+                                <h4 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                                  {dish.name}
+                                </h4>
+                                <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 shrink-0">
+                                  {dish.accountingMode === 'batch_ready' ? 'FIFO' : 'Штучный'}
+                                </span>
+                              </div>
+
+                              <div className="text-[11px] text-slate-400 flex items-center gap-1.5 mt-0.5">
+                                <span>{dish.category}</span>
+                                <span>•</span>
+                                <span>SKU: {dish.sku || dish.id.slice(0, 8)}</span>
+                              </div>
+
+                              {dish.isExcise && (
+                                <span className="inline-block mt-1 px-1.5 py-0.2 rounded text-[9px] font-black bg-purple-500/20 text-purple-600 dark:text-purple-300 border border-purple-500/30">
+                                  Маркировка / Честный ЗНАК
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Composition & description snippet */}
+                          {(dish.compositionText || dish.description) && (
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 bg-slate-50 dark:bg-slate-950/60 p-2 rounded-xl border border-slate-100 dark:border-slate-800/80">
+                              {dish.compositionText || dish.description}
+                            </p>
+                          )}
+
+                          {/* 4-Metric Ergonomic Grid */}
+                          <div className="grid grid-cols-2 gap-2 bg-slate-50 dark:bg-slate-950/80 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800">
+                            
+                            {/* 1. Physical Stock with Steppers */}
+                            <div className="space-y-1">
+                              <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Физ. остаток</div>
                               <div className="flex items-center gap-1.5">
-                                <span className="font-black text-sm text-slate-900 dark:text-white">
+                                <span className="text-base font-black text-slate-900 dark:text-white">
                                   {avail.physicalStock} {dish.unit || 'шт'}
                                 </span>
-                                <div className="flex items-center gap-0.5 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg">
+                              </div>
+                              <div className="flex items-center gap-1 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => quickAdjustStock(dish.id, -1, 'Корректировка бариста (-1)')}
+                                  className="w-6 h-6 flex items-center justify-center rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold hover:bg-red-500 hover:text-white text-xs transition active:scale-95"
+                                  title="Уменьшить на 1"
+                                >
+                                  -
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => quickAdjustStock(dish.id, 1, 'Быстрый приход (+1)')}
+                                  className="w-6 h-6 flex items-center justify-center rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold hover:bg-emerald-500 hover:text-white text-xs transition active:scale-95"
+                                  title="Добавить +1"
+                                >
+                                  +
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => quickAdjustStock(dish.id, 5, 'Быстрый приход (+5)')}
+                                  className="px-1.5 h-6 flex items-center justify-center rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold hover:bg-emerald-500 hover:text-white text-[10px] transition active:scale-95"
+                                  title="Добавить +5"
+                                >
+                                  +5
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* 2. Available Online */}
+                            <div className="space-y-1">
+                              <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Доступно онлайн</div>
+                              <div>
+                                <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-black ${
+                                  avail.availableStock > 0
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30'
+                                    : 'bg-red-500/15 text-red-700 dark:text-red-400 border border-red-500/30'
+                                }`}>
+                                  {avail.availableStock > 0 ? (
+                                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                  ) : (
+                                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                  )}
+                                  <span>{avail.availableStock} {dish.unit || 'шт'}</span>
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                Резерв: <b className="text-amber-600 dark:text-amber-400">{reservedQty}</b> • Буфер: <b>{avail.safetyStock}</b>
+                              </div>
+                            </div>
+
+                          </div>
+
+                          {/* Active Batches FIFO Strip */}
+                          {batches.length > 0 && (
+                            <div className="space-y-1 pt-1 border-t border-slate-100 dark:border-slate-800">
+                              <div className="text-[10px] font-bold text-slate-400 flex items-center gap-1">
+                                <Clock className="w-3 h-3 text-amber-500" />
+                                <span>Партии FIFO ({batches.length}):</span>
+                              </div>
+                              <div className="flex flex-wrap gap-1">
+                                {batches.map(b => (
+                                  <span
+                                    key={b.id}
+                                    className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold border ${
+                                      b.status === 'expiring_soon'
+                                        ? 'bg-red-500/15 border-red-500/40 text-red-600 dark:text-red-400'
+                                        : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    {b.quantityLeft} {dish.unit || 'шт'} • до {b.expiresAt ? new Date(b.expiresAt).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'бессрочно'}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Card Bottom Actions */}
+                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                            {inDraftItem ? (
+                              <div className="flex items-center gap-1 bg-amber-500/20 p-1 rounded-xl border border-amber-500/40 flex-1">
+                                <button
+                                  type="button"
+                                  onClick={() => addItemToDraftDoc(dish.id, -1)}
+                                  className="w-7 h-7 flex items-center justify-center rounded-lg bg-amber-500 text-slate-950 font-black text-xs hover:bg-amber-400 transition"
+                                >
+                                  -
+                                </button>
+                                <span className="flex-1 text-center font-black text-xs text-amber-700 dark:text-amber-300">
+                                  В документе: {inDraftItem.quantity} {dish.unit || 'шт'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => addItemToDraftDoc(dish.id, 1)}
+                                  className="w-7 h-7 flex items-center justify-center rounded-lg bg-amber-500 text-slate-950 font-black text-xs hover:bg-amber-400 transition"
+                                >
+                                  +
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => addItemToDraftDoc(dish.id, 5)}
+                                className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-amber-500/15 hover:bg-amber-500 text-amber-700 hover:text-slate-950 dark:text-amber-300 font-bold text-xs transition active:scale-95"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>+ В документ (+5)</span>
+                              </button>
+                            )}
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => openAcceptanceModal(dish.id)}
+                                className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold transition"
+                                title="Единичная приёмка партии"
+                              >
+                                Приход
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openWriteoffModal(dish.id)}
+                                className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-red-500/20 text-slate-700 dark:text-slate-300 hover:text-red-600 text-xs font-bold transition"
+                                title="Списать позицию"
+                              >
+                                Списать
+                              </button>
+                            </div>
+                          </div>
+
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* DESKTOP HIGH-PRECISION TABLE VIEW (Visible on lg+ screens when not forced to cards) */}
+                  <div className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 shadow-sm ${readyViewMode === 'cards' ? 'hidden' : readyViewMode === 'table' ? 'block' : 'hidden lg:block'}`}>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                            <th className="py-3 px-3">Товар / Блюдо</th>
+                            <th className="py-3 px-3">Режим</th>
+                            <th className="py-3 px-3">Физический остаток</th>
+                            <th className="py-3 px-3">Резерв онлайн</th>
+                            <th className="py-3 px-3">Буфер</th>
+                            <th className="py-3 px-3">Доступно онлайн</th>
+                            <th className="py-3 px-3">Активные партии FIFO</th>
+                            <th className="py-3 px-3 text-center">В черновике</th>
+                            <th className="py-3 px-3 text-right">Действия</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                          {filteredReadyDishes.map(dish => {
+                            const avail = getDishAvailability(dish, selectedPointId);
+                            const batches = itemBatches.filter(b => b.itemId === dish.id && b.quantityLeft > 0);
+                            const reservedQty = itemStocks[dish.id]?.reservedStock || 0;
+                            const inDraftItem = draftDoc.items.find(i => i.dishId === dish.id);
+
+                            return (
+                              <tr key={dish.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30 transition">
+                                <td className="py-3 px-3 font-bold text-slate-900 dark:text-slate-100">
+                                  <div className="flex items-center gap-2.5">
+                                    {dish.image && (
+                                      <img
+                                        src={dish.image}
+                                        alt={dish.name}
+                                        className="w-9 h-9 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                                        referrerPolicy="no-referrer"
+                                      />
+                                    )}
+                                    <div>
+                                      <div className="flex items-center gap-1.5">
+                                        <span>{dish.name}</span>
+                                        {dish.isExcise && (
+                                          <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-purple-500/20 text-purple-600 dark:text-purple-300 border border-purple-500/30">
+                                            Маркировка
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="text-[10px] text-slate-400 font-normal truncate max-w-[200px]">
+                                        {dish.compositionText || dish.description || `${dish.category} • SKU: ${dish.sku || dish.id}`}
+                                      </div>
+                                    </div>
+                                  </div>
+                                </td>
+                                <td className="py-3 px-3">
+                                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                                    {dish.accountingMode === 'batch_ready' ? 'FIFO' : 'Штучный'}
+                                  </span>
+                                </td>
+                                <td className="py-3 px-3">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-black text-sm text-slate-900 dark:text-white">
+                                      {avail.physicalStock} {dish.unit || 'шт'}
+                                    </span>
+                                    <div className="flex items-center gap-0.5 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg">
+                                      <button
+                                        type="button"
+                                        onClick={() => quickAdjustStock(dish.id, -1, 'Корректировка остатка (-1)')}
+                                        className="w-5 h-5 flex items-center justify-center rounded bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold hover:bg-red-500 hover:text-white text-xs transition"
+                                        title="Уменьшить на 1"
+                                      >
+                                        -
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => quickAdjustStock(dish.id, 1, 'Приход (+1)')}
+                                        className="w-5 h-5 flex items-center justify-center rounded bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold hover:bg-emerald-500 hover:text-white text-xs transition"
+                                        title="Добавить +1"
+                                      >
+                                        +
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => quickAdjustStock(dish.id, 5, 'Приход (+5)')}
+                                        className="px-1 h-5 flex items-center justify-center rounded bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold hover:bg-emerald-500 hover:text-white text-[10px] transition"
+                                        title="Добавить +5 шт"
+                                      >
+                                        +5
+                                      </button>
+                                    </div>
+                                  </div>
+                                </td>
+                                <td className="py-3 px-3 text-amber-600 dark:text-amber-400 font-bold">
+                                  {reservedQty} {dish.unit || 'шт'}
+                                </td>
+                                <td className="py-3 px-3 text-slate-500">
+                                  {avail.safetyStock} {dish.unit || 'шт'}
+                                </td>
+                                <td className="py-3 px-3">
+                                  <span className={`px-2 py-1 rounded-lg text-xs font-black ${
+                                    avail.availableStock > 0
+                                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                      : 'bg-red-500/15 text-red-700 dark:text-red-400'
+                                  }`}>
+                                    {avail.availableStock} {dish.unit || 'шт'}
+                                  </span>
+                                </td>
+                                <td className="py-3 px-3">
+                                  {batches.length === 0 ? (
+                                    <span className="text-slate-400 text-[11px]">Нет активных партий</span>
+                                  ) : (
+                                    <div className="flex flex-wrap gap-1">
+                                      {batches.map(b => (
+                                        <span
+                                          key={b.id}
+                                          className={`px-2 py-0.5 rounded text-[10px] font-medium border ${
+                                            b.status === 'expiring_soon'
+                                              ? 'bg-red-500/10 border-red-500/30 text-red-600 dark:text-red-400'
+                                              : 'bg-slate-100 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                                          }`}
+                                        >
+                                          {b.quantityLeft} {dish.unit || 'шт'} • до {b.expiresAt ? new Date(b.expiresAt).toLocaleDateString('ru-RU') : 'бессрочно'}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-3 px-3 text-center">
+                                  {inDraftItem ? (
+                                    <span className="px-2 py-1 rounded-lg text-xs font-black bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                                      {inDraftItem.quantity} {dish.unit || 'шт'}
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-300 dark:text-slate-700 text-xs">—</span>
+                                  )}
+                                </td>
+                                <td className="py-3 px-3 text-right">
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => addItemToDraftDoc(dish.id, 5)}
+                                      className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500 text-amber-700 hover:text-slate-950 dark:text-amber-300 font-bold text-[11px] transition flex items-center gap-1"
+                                      title="Добавить позицию в черновик накладной"
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                      <span>В документ</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openAcceptanceModal(dish.id)}
+                                      className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-medium text-[11px] transition"
+                                      title="Принять одну позицию"
+                                    >
+                                      Приход
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => openWriteoffModal(dish.id)}
+                                      className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-red-500/20 text-slate-600 dark:text-slate-300 hover:text-red-600 font-medium text-[11px] transition"
+                                      title="Списать позицию"
+                                    >
+                                      Списать
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* ---------------------------------------------------------------- */}
+            {/* DRAFT BATCH MOVEMENT & RECONCILIATION DOCUMENT PANEL (AT BOTTOM) */}
+            {/* ---------------------------------------------------------------- */}
+            <div
+              id="batch-draft-document"
+              className="bg-white dark:bg-slate-900 border-2 border-amber-500/40 dark:border-amber-500/30 rounded-3xl p-5 sm:p-7 shadow-lg space-y-6 transition"
+            >
+              {/* Document Header & Type Tabs */}
+              <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <FileText className="w-5 h-5 text-amber-500" />
+                    <h3 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
+                      Комплексный документ склада & витрины
+                    </h3>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-slate-950">
+                      Черновик
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    Сформируйте партию, укажите поставщика, особенности и срок годности, сличите остатки и проведите всё одним действием.
+                  </p>
+                </div>
+
+                {/* Document Type Switcher */}
+                <div className="flex items-center bg-slate-100 dark:bg-slate-950 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs w-full md:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => setDraftDoc(prev => ({ ...prev, type: 'acceptance' }))}
+                    className={`flex-1 md:flex-initial flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl font-bold transition ${
+                      draftDoc.type === 'acceptance'
+                        ? 'bg-amber-500 text-slate-950 shadow-md font-black'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Приёмка (Приход)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setDraftDoc(prev => ({ ...prev, type: 'writeoff' }))}
+                    className={`flex-1 md:flex-initial flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl font-bold transition ${
+                      draftDoc.type === 'writeoff'
+                        ? 'bg-red-500 text-white shadow-md font-black'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <TrendingDown className="w-3.5 h-3.5" />
+                    <span>Списание (Акт)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setDraftDoc(prev => ({ ...prev, type: 'reconciliation' }))}
+                    className={`flex-1 md:flex-initial flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl font-bold transition ${
+                      draftDoc.type === 'reconciliation'
+                        ? 'bg-blue-600 text-white shadow-md font-black'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <CheckCheck className="w-3.5 h-3.5" />
+                    <span>Сверка (Инвентарь)</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Document Metadata Form */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 bg-slate-50 dark:bg-slate-950/60 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800/80 text-xs">
+                
+                {/* 1. Document Number */}
+                <div className="space-y-1.5">
+                  <label className="font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1">
+                    <Tag className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Номер накладной / акта:</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={draftDoc.docNumber}
+                    onChange={e => setDraftDoc(prev => ({ ...prev, docNumber: e.target.value }))}
+                    placeholder="ПР-20260831-01"
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white font-bold"
+                  />
+                </div>
+
+                {/* 2. Supplier / Production Source */}
+                <div className="space-y-1.5">
+                  <label className="font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1">
+                    <Building2 className="w-3.5 h-3.5 text-slate-400" />
+                    <span>{draftDoc.type === 'acceptance' ? 'Поставщик / Цех:' : 'Основание / Причина:'}</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={draftDoc.supplier}
+                    onChange={e => setDraftDoc(prev => ({ ...prev, supplier: e.target.value }))}
+                    placeholder="Кондитерский цех «Сладкий Час»"
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white font-medium"
+                  />
+                  {/* Quick Preset Tags for Supplier */}
+                  <div className="flex flex-wrap gap-1 pt-1">
+                    {['Кондитерский цех', 'Фабрика-кухня', 'Пекарня', 'Фреш-бар'].map(preset => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setDraftDoc(prev => ({ ...prev, supplier: preset }))}
+                        className="px-2 py-0.5 rounded text-[10px] bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-amber-500/20 hover:text-amber-700 transition"
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 3. Responsible Person */}
+                <div className="space-y-1.5">
+                  <label className="font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1">
+                    <UserCheck className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Ответственный сотрудник:</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={draftDoc.responsiblePerson}
+                    onChange={e => setDraftDoc(prev => ({ ...prev, responsiblePerson: e.target.value }))}
+                    placeholder="Смена кухни / Бариста"
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white font-medium"
+                  />
+                </div>
+
+                {/* 4. Batch Shelf Life / Expiration */}
+                <div className="space-y-1.5">
+                  <label className="font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1">
+                    <Clock className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Срок годности партии (по умолч.):</span>
+                  </label>
+                  <select
+                    value={draftDoc.defaultExpiryHours}
+                    onChange={e => {
+                      const h = parseInt(e.target.value) || 24;
+                      setDraftDoc(prev => ({
+                        ...prev,
+                        defaultExpiryHours: h,
+                        items: prev.items.map(it => ({ ...it, expiryHours: h }))
+                      }));
+                    }}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white font-medium"
+                  >
+                    <option value="12">12 часов (свежий розлив)</option>
+                    <option value="24">24 часа (суточный выпек)</option>
+                    <option value="48">48 часов (2 суток)</option>
+                    <option value="72">72 часа (3 суток)</option>
+                    <option value="168">7 дней (неделя)</option>
+                    <option value="720">30 дней (фасовка)</option>
+                    <option value="0">Бессрочно / долговечный</option>
+                  </select>
+                </div>
+
+              </div>
+
+              {/* General Document Comments */}
+              <div className="space-y-1.5 text-xs">
+                <label className="font-bold text-slate-700 dark:text-slate-300">
+                  Комментарий и особенности партии к общему документу:
+                </label>
+                <input
+                  type="text"
+                  value={draftDoc.generalComment}
+                  onChange={e => setDraftDoc(prev => ({ ...prev, generalComment: e.target.value }))}
+                  placeholder="Например: Утренняя поставка к открытию, проверена целостность упаковки, температура доставки +4°C..."
+                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2 text-slate-900 dark:text-white"
+                />
+              </div>
+
+              {/* Staged Items List & Reconciliation (Сличение и состав накладной) */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-black text-slate-800 dark:text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
+                    <Layers className="w-3.5 h-3.5 text-amber-500" />
+                    <span>Позиции в документе ({draftDoc.items.length})</span>
+                  </h4>
+
+                  {draftDoc.items.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearDraftDoc}
+                      className="text-xs text-red-500 hover:text-red-600 font-bold flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Очистить всё</span>
+                    </button>
+                  )}
+                </div>
+
+                {draftDoc.items.length === 0 ? (
+                  <div className="text-center py-10 px-4 bg-slate-50 dark:bg-slate-950/40 rounded-2xl border border-dashed border-slate-300 dark:border-slate-800">
+                    <Inbox className="w-10 h-10 mx-auto text-slate-400 mb-2" />
+                    <p className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                      В документе пока нет позиций
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto mt-1 mb-4">
+                      Нажмите кнопку <b>«+ В документ»</b> на любой карточке или строке таблицы выше, либо выберите позицию из быстрого селектора ниже.
+                    </p>
+                    
+                    {/* Quick Add Presets */}
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => quickFillCategoryIntoDoc('Десерты')}
+                        className="px-3 py-1.5 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 font-bold text-xs hover:bg-amber-500/25 transition"
+                      >
+                        + Все десерты (+5 шт)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => quickFillCategoryIntoDoc('Сэндвичи')}
+                        className="px-3 py-1.5 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 font-bold text-xs hover:bg-amber-500/25 transition"
+                      >
+                        + Все сэндвичи (+5 шт)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => quickFillCategoryIntoDoc('all')}
+                        className="px-3 py-1.5 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-xs hover:bg-slate-300 transition"
+                      >
+                        + Вся готовая продукция (+5 шт)
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-100/80 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400">
+                        <tr>
+                          <th className="py-2.5 px-3">Товар / Номенклатура</th>
+                          <th className="py-2.5 px-3">Текущий остаток</th>
+                          <th className="py-2.5 px-3 text-center">Количество</th>
+                          <th className="py-2.5 px-3">Сличение (Будет)</th>
+                          <th className="py-2.5 px-3">Закупка (₽/ед)</th>
+                          <th className="py-2.5 px-3">Сумма</th>
+                          <th className="py-2.5 px-3">Особенность партии</th>
+                          <th className="py-2.5 px-3 text-right">Удалить</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 bg-white dark:bg-slate-900">
+                        {draftDoc.items.map(item => {
+                          const targetDish = dishes.find(d => d.id === item.dishId);
+                          if (!targetDish) return null;
+
+                          const avail = getDishAvailability(targetDish, selectedPointId);
+                          const currentStock = avail.physicalStock;
+                          const futureStock = draftDoc.type === 'acceptance'
+                            ? currentStock + item.quantity
+                            : draftDoc.type === 'writeoff'
+                            ? Math.max(0, currentStock - item.quantity)
+                            : item.quantity;
+
+                          const lineTotal = item.quantity * item.costPrice;
+
+                          return (
+                            <tr key={item.dishId} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition">
+                              
+                              {/* Dish Info */}
+                              <td className="py-3 px-3">
+                                <div className="flex items-center gap-2">
+                                  {targetDish.image && (
+                                    <img
+                                      src={targetDish.image}
+                                      alt={targetDish.name}
+                                      className="w-8 h-8 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                                      referrerPolicy="no-referrer"
+                                    />
+                                  )}
+                                  <div>
+                                    <div className="font-bold text-slate-900 dark:text-white">
+                                      {targetDish.name}
+                                    </div>
+                                    <div className="text-[10px] text-slate-400">
+                                      {targetDish.category} • SKU: {targetDish.sku || targetDish.id}
+                                    </div>
+                                  </div>
+                                </div>
+                              </td>
+
+                              {/* Current Stock */}
+                              <td className="py-3 px-3 font-semibold text-slate-600 dark:text-slate-300">
+                                {currentStock} {targetDish.unit || 'шт'}
+                              </td>
+
+                              {/* Quantity Stepper & Input */}
+                              <td className="py-3 px-3 text-center">
+                                <div className="inline-flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
                                   <button
                                     type="button"
-                                    onClick={() => quickAdjustStock(dish.id, -1, 'Корректировка остатка бариста (-1)')}
-                                    className="w-5 h-5 flex items-center justify-center rounded bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold hover:bg-red-500 hover:text-white text-xs transition"
-                                    title="Уменьшить остаток на 1"
+                                    onClick={() => updateDraftDocItem(item.dishId, { quantity: Math.max(1, item.quantity - 1) })}
+                                    className="w-6 h-6 flex items-center justify-center rounded-lg bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold hover:bg-red-500 hover:text-white text-xs transition"
                                   >
                                     -
                                   </button>
+                                  <input
+                                    type="number"
+                                    min="1"
+                                    value={item.quantity}
+                                    onChange={e => updateDraftDocItem(item.dishId, { quantity: Math.max(1, parseInt(e.target.value) || 1) })}
+                                    className="w-12 text-center bg-transparent font-black text-slate-900 dark:text-white text-xs focus:outline-none"
+                                  />
                                   <button
                                     type="button"
-                                    onClick={() => quickAdjustStock(dish.id, 1, 'Приход/быстрая приёмка (+1)')}
-                                    className="w-5 h-5 flex items-center justify-center rounded bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold hover:bg-emerald-500 hover:text-white text-xs transition"
-                                    title="Увеличить остаток на 1"
+                                    onClick={() => updateDraftDocItem(item.dishId, { quantity: item.quantity + 1 })}
+                                    className="w-6 h-6 flex items-center justify-center rounded-lg bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold hover:bg-emerald-500 hover:text-white text-xs transition"
                                   >
                                     +
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => quickAdjustStock(dish.id, 5, 'Приход/быстрая приёмка (+5)')}
-                                    className="px-1 h-5 flex items-center justify-center rounded bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold hover:bg-emerald-500 hover:text-white text-[10px] transition"
-                                    title="Быстро добавить +5 шт"
-                                  >
-                                    +5
-                                  </button>
                                 </div>
-                              </div>
-                            </td>
-                            <td className="py-3 px-3 text-amber-600 dark:text-amber-400 font-bold">
-                              {reservedQty} {dish.unit || 'шт'}
-                            </td>
-                            <td className="py-3 px-3 text-slate-500">
-                              {avail.safetyStock} {dish.unit || 'шт'}
-                            </td>
-                            <td className="py-3 px-3">
-                              <span className={`px-2 py-1 rounded-lg text-xs font-black ${
-                                avail.availableStock > 0
-                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
-                                  : 'bg-red-500/15 text-red-700 dark:text-red-400'
-                              }`}>
-                                {avail.availableStock} {dish.unit || 'шт'}
-                              </span>
-                            </td>
-                            <td className="py-3 px-3">
-                              {batches.length === 0 ? (
-                                <span className="text-slate-400 text-[11px]">Нет активных партий</span>
-                              ) : (
-                                <div className="flex flex-wrap gap-1.5">
-                                  {batches.map(b => (
-                                    <span
-                                      key={b.id}
-                                      className={`px-2 py-0.5 rounded text-[10px] font-medium border ${
-                                        b.status === 'expiring_soon'
-                                          ? 'bg-red-500/10 border-red-500/30 text-red-600 dark:text-red-400'
-                                          : 'bg-slate-100 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                                      }`}
-                                    >
-                                      {b.quantityLeft} {dish.unit || 'шт'} • до {b.expiresAt ? new Date(b.expiresAt).toLocaleDateString('ru-RU') : 'бессрочно'}
-                                    </span>
-                                  ))}
+                              </td>
+
+                              {/* Reconciliation Preview */}
+                              <td className="py-3 px-3">
+                                <span className={`px-2 py-0.5 rounded-lg text-xs font-black ${
+                                  draftDoc.type === 'acceptance'
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                    : draftDoc.type === 'writeoff'
+                                    ? 'bg-red-500/15 text-red-700 dark:text-red-400'
+                                    : 'bg-blue-500/15 text-blue-700 dark:text-blue-400'
+                                }`}>
+                                  {currentStock} ➔ <b>{futureStock} {targetDish.unit || 'шт'}</b>
+                                  {draftDoc.type === 'acceptance' && ` (+${item.quantity})`}
+                                  {draftDoc.type === 'writeoff' && ` (-${item.quantity})`}
+                                </span>
+                              </td>
+
+                              {/* Unit Cost */}
+                              <td className="py-3 px-3">
+                                <div className="flex items-center gap-1">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    value={item.costPrice}
+                                    onChange={e => updateDraftDocItem(item.dishId, { costPrice: Math.max(0, parseFloat(e.target.value) || 0) })}
+                                    className="w-16 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-slate-900 dark:text-white font-bold"
+                                  />
+                                  <span className="text-slate-400">₽</span>
                                 </div>
-                              )}
-                            </td>
-                            <td className="py-3 px-3 text-right">
-                              <div className="flex items-center justify-end gap-1.5">
+                              </td>
+
+                              {/* Line Total */}
+                              <td className="py-3 px-3 font-black text-slate-900 dark:text-white">
+                                {lineTotal.toLocaleString('ru-RU')} ₽
+                              </td>
+
+                              {/* Item Note */}
+                              <td className="py-3 px-3">
+                                <input
+                                  type="text"
+                                  value={item.comment}
+                                  onChange={e => updateDraftDocItem(item.dishId, { comment: e.target.value })}
+                                  placeholder="Особенность партии (напр. Свежий выпек, масло 82%)..."
+                                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1 text-slate-900 dark:text-white text-[11px]"
+                                />
+                              </td>
+
+                              {/* Remove */}
+                              <td className="py-3 px-3 text-right">
                                 <button
                                   type="button"
-                                  onClick={() => openAcceptanceModal(dish.id)}
-                                  className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500 text-amber-700 hover:text-slate-950 dark:text-amber-300 font-bold text-[11px] transition"
+                                  onClick={() => removeItemFromDraftDoc(item.dishId)}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-500/10 transition"
+                                  title="Удалить из накладной"
                                 >
-                                  + Принять
+                                  <Trash2 className="w-3.5 h-3.5" />
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => openWriteoffModal(dish.id)}
-                                  className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-red-500/20 text-slate-600 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 font-bold text-[11px] transition"
-                                >
-                                  Списать
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                              </td>
+
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {/* Quick Add Dropdown inside Document footer */}
+                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pt-2">
+                  <div className="flex items-center gap-2 w-full sm:w-auto">
+                    <span className="text-xs font-bold text-slate-500 shrink-0">+ Добавить позицию:</span>
+                    <select
+                      onChange={e => {
+                        if (e.target.value) {
+                          addItemToDraftDoc(e.target.value, 5);
+                          e.target.value = '';
+                        }
+                      }}
+                      defaultValue=""
+                      className="flex-1 sm:flex-initial px-3 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs text-slate-700 dark:text-slate-300 font-medium focus:outline-none"
+                    >
+                      <option value="" disabled>-- Выберите блюдо из каталога --</option>
+                      {readyDishes.map(d => (
+                        <option key={d.id} value={d.id}>
+                          {d.name} ({d.category})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {draftDoc.items.length > 0 && (
+                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                      Всего в накладной: <b className="text-slate-900 dark:text-white">{draftDoc.items.length}</b> поз. / <b className="text-amber-600 dark:text-amber-400">{draftItemsCount} {draftDoc.items[0]?.dishId ? dishes.find(d => d.id === draftDoc.items[0].dishId)?.unit || 'шт' : 'шт'}</b>
+                    </div>
+                  )}
+                </div>
+
+              </div>
+
+              {/* Document Totals & Action Controls */}
+              {draftDoc.items.length > 0 && (
+                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pt-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 p-4 rounded-2xl">
+                  
+                  <div className="space-y-0.5">
+                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                      Итого к проводке по документу <b>«{draftDoc.docNumber}»</b>:
+                    </div>
+                    <div className="text-lg sm:text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
+                      <span>{draftTotalCost.toLocaleString('ru-RU')} ₽</span>
+                      <span className="text-xs font-semibold text-slate-400">
+                        ({draftDoc.items.length} поз. • {draftItemsCount} шт)
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+                    <button
+                      type="button"
+                      onClick={() => setIsPrintDocModalOpen(true)}
+                      className="px-3.5 py-2.5 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs transition flex items-center gap-1.5"
+                    >
+                      <Printer className="w-4 h-4" />
+                      <span>Печать накладной</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={submitDraftDoc}
+                      className={`flex-1 sm:flex-initial px-5 py-2.5 rounded-xl font-black text-xs transition shadow-lg flex items-center justify-center gap-2 active:scale-95 ${
+                        draftDoc.type === 'acceptance'
+                          ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-amber-500/30'
+                          : draftDoc.type === 'writeoff'
+                          ? 'bg-red-500 hover:bg-red-400 text-white shadow-red-500/30'
+                          : 'bg-blue-600 hover:bg-blue-500 text-white shadow-blue-600/30'
+                      }`}
+                    >
+                      <Check className="w-4 h-4" />
+                      <span>
+                        {draftDoc.type === 'acceptance' && `✓ Провести приёмку (${draftItemsCount} шт)`}
+                        {draftDoc.type === 'writeoff' && `✓ Провести акт списания (${draftItemsCount} шт)`}
+                        {draftDoc.type === 'reconciliation' && `✓ Зафиксировать сверку витрины`}
+                      </span>
+                    </button>
+                  </div>
+
                 </div>
               )}
+
             </div>
 
           </div>
@@ -1992,6 +3157,168 @@ export const MenuWarehouseModule: React.FC = () => {
               </div>
 
             </form>
+
+          </div>
+        </div>
+      )}
+
+      {/* PRINTABLE DOCUMENT MODAL (Товарная накладная / Акт приёмки / Акт списания) */}
+      {isPrintDocModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-in fade-in">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-2xl space-y-5 text-slate-900 dark:text-slate-100 print:p-0 print:border-none print:shadow-none">
+            
+            {/* Header with Print Controls */}
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3 print:hidden">
+              <div className="flex items-center gap-2">
+                <Printer className="w-5 h-5 text-amber-500" />
+                <h3 className="font-black text-sm">Печатная форма документа</h3>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition flex items-center gap-1.5 shadow-sm active:scale-95"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Печать</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsPrintDocModalOpen(false)}
+                  className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Document Printable Sheet */}
+            <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs font-mono space-y-4">
+              {/* Org Header */}
+              <div className="flex items-start justify-between border-b border-slate-300 dark:border-slate-700 pb-3">
+                <div>
+                  <div className="font-bold text-sm text-slate-900 dark:text-white">COFFEE & FOOD POINT #1</div>
+                  <div className="text-[11px] text-slate-500">Система оперативного FIFO-учета и витрины</div>
+                  <div className="text-[11px] text-slate-500">Точка: {selectedPointId === 'point-1' ? 'Центральная кофейня (Зал)' : 'Точка 2 (Фуд-корт)'}</div>
+                </div>
+                <div className="text-right">
+                  <div className="font-black text-sm text-slate-900 dark:text-white uppercase">
+                    {draftDoc.type === 'acceptance' && 'Накладная приёмки'}
+                    {draftDoc.type === 'writeoff' && 'Акт списания продукции'}
+                    {draftDoc.type === 'reconciliation' && 'Акт инвентаризации / сверки'}
+                  </div>
+                  <div className="font-bold text-amber-600 dark:text-amber-400">№ {draftDoc.docNumber}</div>
+                  <div className="text-[11px] text-slate-500">{new Date().toLocaleString('ru-RU')}</div>
+                </div>
+              </div>
+
+              {/* Meta details */}
+              <div className="grid grid-cols-2 gap-2 text-[11px] bg-slate-50 dark:bg-slate-950 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+                <div>
+                  <span className="text-slate-500">Источник / Поставщик: </span>
+                  <b>{draftDoc.supplier || 'Внутреннее производство'}</b>
+                </div>
+                <div>
+                  <span className="text-slate-500">Ответственный: </span>
+                  <b>{draftDoc.responsiblePerson || 'Дежурный администратор'}</b>
+                </div>
+                <div>
+                  <span className="text-slate-500">Срок годности партии: </span>
+                  <b>{draftDoc.defaultExpiryHours ? `${draftDoc.defaultExpiryHours} ч` : 'Бессрочно'}</b>
+                </div>
+                <div>
+                  <span className="text-slate-500">Основание / Примечание: </span>
+                  <b>{draftDoc.generalComment || 'Оперативный завоз смены'}</b>
+                </div>
+              </div>
+
+              {/* Items Table */}
+              <table className="w-full text-left text-[11px] border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-300 dark:border-slate-700 font-bold text-slate-600 dark:text-slate-400">
+                    <th className="py-1.5 px-1">№</th>
+                    <th className="py-1.5 px-1">Номенклатура / SKU</th>
+                    <th className="py-1.5 px-1 text-center">Кол-во</th>
+                    <th className="py-1.5 px-1 text-right">Закупка</th>
+                    <th className="py-1.5 px-1 text-right">Сумма</th>
+                    <th className="py-1.5 px-1">Особенность</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {draftDoc.items.map((it, idx) => {
+                    const d = dishes.find(dish => dish.id === it.dishId);
+                    return (
+                      <tr key={it.dishId}>
+                        <td className="py-1.5 px-1 text-slate-400">{idx + 1}</td>
+                        <td className="py-1.5 px-1 font-bold">
+                          {d?.name || it.dishId} <span className="text-[10px] text-slate-400 font-normal">({d?.sku || 'SKU'})</span>
+                        </td>
+                        <td className="py-1.5 px-1 text-center font-bold">
+                          {it.quantity} {d?.unit || 'шт'}
+                        </td>
+                        <td className="py-1.5 px-1 text-right">{it.costPrice} ₽</td>
+                        <td className="py-1.5 px-1 text-right font-black">
+                          {(it.quantity * it.costPrice).toLocaleString('ru-RU')} ₽
+                        </td>
+                        <td className="py-1.5 px-1 text-[10px] text-slate-500">
+                          {it.comment || '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t-2 border-slate-900 dark:border-white font-black text-xs">
+                    <td colSpan={2} className="py-2 px-1">ИТОГО ПО ДОКУМЕНТУ:</td>
+                    <td className="py-2 px-1 text-center">
+                      {draftDoc.items.reduce((s, i) => s + i.quantity, 0)} шт
+                    </td>
+                    <td className="py-2 px-1 text-right">—</td>
+                    <td className="py-2 px-1 text-right text-amber-600 dark:text-amber-400">
+                      {draftDoc.items.reduce((s, i) => s + (i.quantity * i.costPrice), 0).toLocaleString('ru-RU')} ₽
+                    </td>
+                    <td></td>
+                  </tr>
+                </tfoot>
+              </table>
+
+              {/* Signatures Block */}
+              <div className="pt-6 border-t border-slate-300 dark:border-slate-700 grid grid-cols-2 gap-8 text-[11px]">
+                <div className="space-y-4">
+                  <div>Сдал (Поставщик / Экспедитор):</div>
+                  <div className="border-b border-slate-400 dark:border-slate-600 pt-3 flex justify-between text-[9px] text-slate-400">
+                    <span>Подпись / Штамп</span>
+                    <span>Ф.И.О.</span>
+                  </div>
+                </div>
+                <div className="space-y-4">
+                  <div>Принял (Сотрудник точки / Бариста):</div>
+                  <div className="border-b border-slate-400 dark:border-slate-600 pt-3 flex justify-between text-[9px] text-slate-400">
+                    <span>Подпись</span>
+                    <span>{draftDoc.responsiblePerson || 'Дежурный'}</span>
+                  </div>
+                </div>
+              </div>
+
+            </div>
+
+            {/* Modal Bottom Controls */}
+            <div className="flex justify-end gap-2 print:hidden pt-2">
+              <button
+                type="button"
+                onClick={() => setIsPrintDocModalOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold"
+              >
+                Закрыть
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="px-5 py-2 rounded-xl text-xs font-black bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20"
+              >
+                Распечатать документ
+              </button>
+            </div>
 
           </div>
         </div>
