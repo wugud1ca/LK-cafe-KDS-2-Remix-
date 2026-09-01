@@ -48,8 +48,8 @@ interface CafeContextType {
   currentRole: UserRole;
   setCurrentRole: (role: UserRole) => void;
   setCurrentUser: (staff: Staff) => void;
-  currentTab: 'overview' | 'menu' | 'finance' | 'archive' | 'settings';
-  setCurrentTab: (tab: 'overview' | 'menu' | 'finance' | 'archive' | 'settings') => void;
+  currentTab: 'overview' | 'menu' | 'finance' | 'archive' | 'settings' | 'staff';
+  setCurrentTab: (tab: 'overview' | 'menu' | 'finance' | 'archive' | 'settings' | 'staff') => void;
 
   // Theme management
   theme: 'dark' | 'light';
@@ -366,7 +366,7 @@ export const CafeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Current session role & active staff member
   const [currentRole, setCurrentRole] = useState<UserRole>('owner');
   const [currentUser, setCurrentUser] = useState<Staff>(initialStaff[0]);
-  const [currentTab, setCurrentTab] = useState<'overview' | 'menu' | 'finance' | 'archive' | 'settings'>('overview');
+  const [currentTab, setCurrentTab] = useState<'overview' | 'menu' | 'finance' | 'archive' | 'settings' | 'staff'>('overview');
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
   const [selectedStationFilter, setSelectedStationFilter] = useState<StationId | 'all'>('all');
   const [activeStaffId, setActiveStaffId] = useState<string>(() => initialStaff[1]?.id || 'staff-2');

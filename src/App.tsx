@@ -5,11 +5,15 @@
 
 import React, { useState } from 'react';
 import { CafeProvider, useCafe } from './context/CafeContext';
+import { AuthProvider } from './context/AuthContext';
 import { Header } from './components/common/Header';
 import { OwnerDashboard } from './components/owner/OwnerDashboard';
 import { KDSStationScreen } from './components/kds/KDSStationScreen';
 import { ExpeditorScreen } from './components/expeditor/ExpeditorScreen';
 import { ClientApp } from './components/client/ClientApp';
+import { AuthModal } from './components/auth/AuthModal';
+import { MockSmsToast } from './components/auth/MockSmsToast';
+import { QuickPersonaSwitcher } from './components/auth/QuickPersonaSwitcher';
 
 const AppContent: React.FC = () => {
   const { currentRole } = useCafe();
@@ -21,7 +25,10 @@ const AppContent: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans selection:bg-orange-500 selection:text-white transition-colors duration-200">
-      {/* Header with Role Switcher & Real-time alerts */}
+      {/* Real-time SMS Toast Simulator */}
+      <MockSmsToast />
+
+      {/* Header with Multi-venue & Role Switcher */}
       <Header />
 
       {/* Main Content Body based on active role */}
@@ -36,14 +43,20 @@ const AppContent: React.FC = () => {
           <OwnerDashboard onOpenClientForTable={handleOpenClientForTable} />
         )}
       </main>
+
+      {/* Global Auth Modals and Demo Switcher */}
+      <AuthModal />
+      <QuickPersonaSwitcher />
     </div>
   );
 };
 
 export default function App() {
   return (
-    <CafeProvider>
-      <AppContent />
-    </CafeProvider>
+    <AuthProvider>
+      <CafeProvider>
+        <AppContent />
+      </CafeProvider>
+    </AuthProvider>
   );
 }

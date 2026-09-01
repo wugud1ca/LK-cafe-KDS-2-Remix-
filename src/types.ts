@@ -1,5 +1,117 @@
 export type UserRole = 'owner' | 'manager' | 'cook' | 'waiter' | 'client';
 
+export type VenueRole =
+  | 'owner'
+  | 'manager'
+  | 'cashier'
+  | 'barista'
+  | 'waiter'
+  | 'kitchen'
+  | 'accountant'
+  | 'demo';
+
+export type PermissionKey =
+  | 'view_dashboard'
+  | 'edit_menu'
+  | 'manage_stop_list'
+  | 'view_orders'
+  | 'manage_order_status'
+  | 'manage_staff'
+  | 'view_reports'
+  | 'manage_settings'
+  | 'view_finances'
+  | 'warehouse_operations';
+
+export type AccountStatus = 'active' | 'blocked' | 'archived';
+
+export type MembershipStatus = 'invited' | 'active' | 'suspended' | 'revoked';
+
+export type InviteStatus = 'pending' | 'accepted' | 'revoked' | 'expired';
+
+export interface Account {
+  accountId: string;
+  phone: string;
+  phoneVerified: boolean;
+  firstName: string;
+  lastName?: string;
+  status: AccountStatus;
+  lastLoginAt: string;
+  createdAt: string;
+  avatar?: string;
+  email?: string;
+}
+
+export interface Venue {
+  venueId: string;
+  brandName: string;
+  legalName: string;
+  inn: string;
+  address: string;
+  status: 'active' | 'suspended' | 'archived';
+  logo?: string;
+  phone?: string;
+  type?: 'coffee_point' | 'cafe_bistro' | 'bakery' | 'streetfood';
+}
+
+export interface VenueMembership {
+  membershipId: string;
+  accountId: string;
+  venueId: string;
+  role: VenueRole;
+  permissions: PermissionKey[];
+  status: MembershipStatus;
+  invitedBy?: string;
+  invitedByName?: string;
+  createdAt: string;
+  lastUsedAt: string;
+  stationId?: StationId;
+}
+
+export interface VenueInvite {
+  inviteId: string;
+  venueId: string;
+  venueName: string;
+  venueAddress: string;
+  phone: string;
+  firstName?: string;
+  role: VenueRole;
+  permissions: PermissionKey[];
+  code: string; // e.g. "INV-4921"
+  createdBy: string;
+  createdByName: string;
+  status: InviteStatus;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface AuditSecurityLog {
+  id: string;
+  timestamp: string;
+  venueId?: string;
+  actorAccountId?: string;
+  actorName: string;
+  actorRole?: string;
+  action:
+    | 'login_sms_success'
+    | 'login_sms_failed'
+    | 'invite_created'
+    | 'invite_accepted'
+    | 'invite_revoked'
+    | 'invite_resent'
+    | 'role_changed'
+    | 'permissions_updated'
+    | 'membership_suspended'
+    | 'membership_activated'
+    | 'membership_revoked'
+    | 'account_blocked'
+    | 'venue_switched'
+    | 'permission_denied_403';
+  targetUserId?: string;
+  targetUserName?: string;
+  details: string;
+  ip?: string;
+}
+
 export type AccountingMode = 'recipe_based' | 'unit_based' | 'batch_ready' | 'no_stock';
 
 export type ItemUnit = 'шт' | 'стакан' | 'порция' | 'бутылка' | 'бут' | 'упаковка' | 'упак' | 'г' | 'мл' | 'кг' | 'л';
